@@ -1,0 +1,15 @@
+[package]
+name = "mod-tavern-captain-availability"
+description = "Keeps tavern captains available regardless of fleet size while retaining the eight-town limit."
+edition = "2021"
+version.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+name = "tavern_captain_availability"
+
+[dependencies]
+hooklet.workspace = true
+log.workspace = true
+win_dbg_logger.workspace = true
+windows = { version = "0.48", features = ["Win32_Foundation", "Win32_System_Diagnostics_Debug", "Win32_System_Threading"] }

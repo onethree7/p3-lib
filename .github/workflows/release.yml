@@ -28,6 +28,7 @@ jobs:
         mv target/i686-pc-windows-msvc/release/increase_alderman_found_settlement_mission_limit.dll ./mods/
         mv target/i686-pc-windows-msvc/release/scrollmap_render_all_ships.dll ./mods/
         mv target/i686-pc-windows-msvc/release/shipyard_details.dll ./mods/
+        mv target/i686-pc-windows-msvc/release/tavern_captain_availability.dll ./mods/
         mv target/i686-pc-windows-msvc/release/tavern_show_all_sailors.dll ./mods/
         mv target/i686-pc-windows-msvc/release/town_hall_details.dll ./mods/
         mkdir files

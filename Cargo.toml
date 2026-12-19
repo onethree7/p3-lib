@@ -19,6 +19,7 @@ members = [
     "mod-new-settlement-more-production",
     "mod-scrollmap-render-all-ships",
     "mod-shipyard-details",
+    "mod-tavern-captain-availability",
     "mod-tavern-show-all-sailors",
     "mod-town-hall-details",
     "mod-trading-office-prices-synchronization",
