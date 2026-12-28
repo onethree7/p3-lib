@@ -25,6 +25,7 @@ jobs:
         mv target/i686-pc-windows-msvc/release/fix_multiplayer_locks.dll ./mods/
         mv target/i686-pc-windows-msvc/release/fix_new_settlement_ware_production.dll ./mods/
         mv target/i686-pc-windows-msvc/release/fix_patrol_mission_crash.dll ./mods/
+        mv target/i686-pc-windows-msvc/release/fix_pirate_right_click.dll ./mods/
         mv target/i686-pc-windows-msvc/release/fix_settlement_fishery_crash.dll ./mods/
         mv target/i686-pc-windows-msvc/release/fix_siege_beggar_satisfaction_bonus.dll ./mods/
         mv target/i686-pc-windows-msvc/release/fix_uncompressed_trade_route_loading.dll ./mods/
