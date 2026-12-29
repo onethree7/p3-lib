@@ -32,6 +32,10 @@ pub static REQUIRED_XP: &CStr = c"Required XP";
 const SHIPYARD_WINDOW_OPEN_PATCH_ADDRESS: u32 = 0x005ADA56;
 static SHIPYARD_WINDOW_OPEN_CONTINUATION: u32 = 0x005ADA93;
 
+// The sidebar's update opens the window as well when it is not visible yet.
+const SHIPYARD_WINDOW_UPDATE_OPEN_PATCH_ADDRESS: u32 = 0x005ADCB4;
+static SHIPYARD_WINDOW_UPDATE_OPEN_CONTINUATION: u32 = 0x005ADCBB;
+
 const LOAD_SHIPYARD_SELECTED_PAGE_PATCH_ADDRESS: u32 = 0x005F4320;
 static LOAD_SHIPYARD_SELECTED_PAGE_CONTINUATION: u32 = 0x005F4326;
 
@@ -60,6 +64,16 @@ pub unsafe extern "C" fn start() -> u32 {
     .is_err()
     {
         return 2;
+    }
+
+    if deploy_rel32_raw(
+        SHIPYARD_WINDOW_UPDATE_OPEN_PATCH_ADDRESS as _,
+        (&ui_shipyard_window_update_open_detour) as *const _ as _,
+        X86Rel32Type::Jump,
+    )
+    .is_err()
+    {
+        return 3;
     }
 
     0
@@ -167,6 +181,7 @@ pub unsafe extern "thiscall" fn shipyard_rendering_hook() -> i32 {
 
 extern "C" {
     static ui_shipyard_window_open_detour: c_void;
+    static ui_shipyard_window_update_open_detour: c_void;
     static load_shipyard_selected_page_detour: c_void;
 }
 
@@ -180,6 +195,18 @@ jmp [{continuation}]
 ui_shipyard_window_open_detour = sym ui_shipyard_window_open_detour,
 shipyard_window_open_hook = sym shipyard_window_open_hook,
 continuation = sym SHIPYARD_WINDOW_OPEN_CONTINUATION);
+
+global_asm!("
+.global {ui_shipyard_window_update_open_detour}
+{ui_shipyard_window_update_open_detour}:
+# eax, ecx and edx are reloaded by the continuation
+call {shipyard_window_open_hook}
+mov byte ptr [esi + 0x6fc], 1
+jmp [{continuation}]
+",
+ui_shipyard_window_update_open_detour = sym ui_shipyard_window_update_open_detour,
+shipyard_window_open_hook = sym shipyard_window_open_hook,
+continuation = sym SHIPYARD_WINDOW_UPDATE_OPEN_CONTINUATION);
 
 global_asm!("
 .global {load_shipyard_selected_page_detour}
