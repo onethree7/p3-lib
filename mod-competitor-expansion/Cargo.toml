@@ -1,0 +1,14 @@
+[package]
+name = "mod-competitor-expansion"
+description = "Competitors keep founding trading offices and ordering ships instead of stopping at six offices and a handful of ships."
+edition = "2021"
+version.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+name = "competitor_expansion"
+
+[dependencies]
+hooklet.workspace = true
+log.workspace = true
+p3-api = { path = "../p3-api" }
