@@ -1,6 +1,10 @@
 # Competitor Expansion
 
-In Patrician III the competitors stop growing after a while. They sit on millions, but never own more than six trading offices and a handful of ships. This is not a lack of money: the executable contains hard limits. This mod removes them.
+**Your own fleet cripples your competitors.** The game allows one ship per 400 inhabitants in the whole Hanse, and the developers made the bad choice to count your ships as well. Once your fleet is large enough, no competitor ever orders a ship again, no matter how rich he is. The better you play, the weaker your opponents get.
+
+An example from a savegame of 1413: 233,986 inhabitants allow 584 ships. The player owns 451, the town traders 103 and all twelve competitors together 61. That is 615, so the competitors are stuck with about five ships each, with millions in the bank.
+
+On top of that, no competitor may own more than six trading offices. With this mod, your ships no longer count and the office limit is gone.
 
 | | Original 1.1 | With the mod |
 |---|---|---|
