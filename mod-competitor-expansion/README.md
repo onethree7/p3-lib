@@ -11,7 +11,7 @@ On top of that, no competitor may own more than six trading offices. With this m
 | Offices per competitor | 6 at most | no limit, one in every town is possible |
 | Choice of the town | may pick a town where he already has an office, then nothing happens | only towns where he has no office yet |
 | Ships allowed in the whole Hanse | population / 400, **including the player's ships** | population / 400, without the player's ships |
-| Shipyard for a new ship | the first with the materials, **no matter how many ships are waiting there** | the first free one with the materials |
+| Shipyard for a new ship | the first with the materials, **no matter how many ships are waiting there** | the first free one with the materials. At an occupied yard, at most one competitor waits |
 
 The mod changes memory only. It does not touch the executable or the format of the savegames.
 
@@ -120,7 +120,7 @@ The sum in step 1 includes the fleet of the player. 450 ships of his own alone u
 | Address | Original | Patch |
 |---|---|---|
 | `0x4d8913` | `call 0x4de4f0` | calls the mod's office event, which replaces the original |
-| `0x4de92d` | loop that looks for a yard | calls the mod's search, which skips occupied yards |
+| `0x4de92d` | loop that looks for a yard | calls the mod's search, which prefers free yards |
 | `0x4de7ff` | 14 bytes, see below | same length, the player's ships count as 0 |
 
 **Office event.** The rules for merchant, town and rating are the original ones with these differences:
@@ -129,7 +129,11 @@ The sum in step 1 includes the fleet of the player. 450 ships of his own alone u
 - Towns where the merchant already has an office are left out. If no town remains for him, it is the turn of the next competitor.
 - Gold is compared as a signed number. The original takes a competitor in debt for the richest of all.
 
-**Shipyard.** The search still starts in the home town and goes through the towns once. A yard that is already building is skipped, no matter for whom. If no free yard can build the planned ship, the next smaller type is tried, down to a Kraier. If that fails as well, nothing is ordered until the next event.
+**Shipyard.** The search still starts in the home town and goes through the towns once.
+
+1. The first free yard with the materials gets the order. If no free yard can build the planned ship, the next smaller type is tried, down to a Kraier.
+2. If no yard is free, the ship has to wait at the occupied yard whose queue ends first. Yards where a competitor's ship is already being built or waiting are left out, so they cannot jam one.
+3. If that fails as well, the event tries again after 3 days instead of 36.
 
 **Ship event.** The rest of the original function runs unchanged except for the sum of the ships. Three instructions are arranged differently to make room for one more jump target:
 
@@ -175,7 +179,7 @@ The release DLL was also run in an x86 emulator together with the code and the c
 - With the mod, the first two offices are those the original would choose without its limit.
 - 280 offices were founded one after the other. None is a duplicate, and all lists in the game's memory were intact.
 - Ship orders were carried out by the game's own yard code, up to the point where the markets, which stand still in the emulator, had run out of materials.
-- With full markets, every free yard got exactly one ship and the occupied ones none. 400 random situations of yards, markets and merchants matched the rules above.
+- With full markets, every free yard got exactly one ship, then every yard with only the player's ships one more, and then nobody ordered. 400 random situations of yards, markets and merchants matched the rules above.
 - The population limit still applies to the ships of the others, exact to one inhabitant.
 
 It has not been played for years yet.

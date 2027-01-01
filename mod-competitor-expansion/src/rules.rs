@@ -78,17 +78,28 @@ const KRAIER: u32 = 1;
 
 /// Picks the town and the ship type for an order.
 ///
-/// Goes through the towns as the original does, from the home town on and once around. If no yard
-/// takes the planned type, the next smaller one is tried, but nothing below a Kraier.
+/// `queue_end` tells when a yard would start with a ship of this type: `Some(0)` if it is free,
+/// otherwise the time at which its queue ends, and `None` if it does not take the order.
+///
+/// Goes through the towns as the original does, from the home town on and once around. If no free
+/// yard takes the planned type, the next smaller one is tried, but nothing below a Kraier. Only if
+/// no yard is free for any of them, the ship has to wait where the queue ends first.
 ///
 /// The original takes the first yard with the materials, no matter how many ships are waiting there.
-pub fn next_yard(home: u32, towns: u32, planned: u32, mut takes_order: impl FnMut(u32, u32) -> bool) -> Option<(u32, u32)> {
-    (planned.min(KRAIER)..=planned).rev().find_map(|ship_type| {
-        (0..towns)
+pub fn next_yard(home: u32, towns: u32, planned: u32, mut queue_end: impl FnMut(u32, u32) -> Option<u32>) -> Option<(u32, u32)> {
+    let mut occupied = None;
+    for ship_type in (planned.min(KRAIER)..=planned).rev() {
+        let first = (0..towns)
             .map(|step| (home + step) % towns)
-            .find(|&town| takes_order(town, ship_type))
-            .map(|town| (town, ship_type))
-    })
+            .filter_map(|town| queue_end(town, ship_type).map(|end| (end, town)))
+            .min_by_key(|&(end, _)| end);
+        match first {
+            Some((0, town)) => return Some((town, ship_type)),
+            Some((_, town)) => occupied = occupied.or(Some((town, ship_type))),
+            None => {}
+        }
+    }
+    occupied
 }
 
 #[cfg(test)]
@@ -97,17 +108,31 @@ mod tests {
 
     #[test]
     fn next_free_yard_gets_the_order() {
-        assert_eq!(next_yard(9, 33, 3, |town, _| town != 9), Some((10, 3)));
-        assert_eq!(next_yard(9, 33, 3, |_, _| true), Some((9, 3)));
+        assert_eq!(next_yard(9, 33, 3, |town, _| Some(if town == 9 { 500 } else { 0 })), Some((10, 3)));
+        assert_eq!(next_yard(9, 33, 3, |_, _| Some(0)), Some((9, 3)));
         // Around the end of the list.
-        assert_eq!(next_yard(31, 33, 3, |town, _| town == 2), Some((2, 3)));
+        assert_eq!(next_yard(31, 33, 3, |town, _| (town == 2).then_some(0)), Some((2, 3)));
     }
 
     #[test]
-    fn a_smaller_ship_is_better_than_none() {
-        assert_eq!(next_yard(9, 33, 3, |town, ship_type| town == 20 && ship_type < 3), Some((20, 2)));
-        assert_eq!(next_yard(9, 33, 3, |_, ship_type| ship_type == 0), None);
-        assert_eq!(next_yard(9, 33, 0, |_, ship_type| ship_type == 0), Some((9, 0)));
+    fn a_smaller_ship_is_better_than_waiting() {
+        let yards = |town, ship_type| match (town, ship_type) {
+            (9, _) => Some(500),
+            (20, 0..=2) => Some(0),
+            _ => None,
+        };
+        assert_eq!(next_yard(9, 33, 3, yards), Some((20, 2)));
+        // Never below a Kraier, unless the game itself plans a Schnigge.
+        assert_eq!(next_yard(9, 33, 3, |_, ship_type| (ship_type == 0).then_some(0)), None);
+        assert_eq!(next_yard(9, 33, 0, |_, ship_type| (ship_type == 0).then_some(0)), Some((9, 0)));
+    }
+
+    #[test]
+    fn without_a_free_yard_the_shortest_wait_wins() {
+        let queues = |town, _| [None, Some(900), Some(300), Some(300)].get(town as usize).copied().flatten();
+        assert_eq!(next_yard(1, 33, 3, queues), Some((2, 3)));
+        // The planned ship, if it has to wait anyway.
+        assert_eq!(next_yard(0, 2, 3, |town, ship_type| Some(1000 * ship_type + town)), Some((0, 3)));
     }
 
     #[test]
@@ -115,15 +140,12 @@ mod tests {
         for towns in [0, 1, 24, 33, 40] {
             for home in [0, 9, 39, 255] {
                 let mut asked = Vec::new();
-                assert_eq!(
-                    next_yard(home, towns, 1, |town, _| {
-                        asked.push(town);
-                        false
-                    }),
+                let yard = next_yard(home, towns, 1, |town, _| {
+                    asked.push(town);
                     None
-                );
+                });
                 asked.sort();
-                assert_eq!(asked, (0..towns).collect::<Vec<_>>());
+                assert_eq!((yard, asked), (None, (0..towns).collect()));
             }
         }
     }

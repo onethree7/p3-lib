@@ -5,7 +5,7 @@ use p3_api::{
     game_world::{GAME_WORLD_ADDRESS, GAME_WORLD_PTR},
     ships::ShipsPtr,
 };
-use std::{mem, slice};
+use std::{iter, mem, slice};
 
 use crate::rules::{next_office, next_yard, Competitor, Town, EFFECTIVE_OUTPUT};
 
@@ -60,6 +60,14 @@ const NO_ORDER: u32 = 0x4de978;
 /// `can_build(details, ship_type, merchant)` of a town: is there a yard for this type, and are all
 /// materials available? Writes materials, price and building time to `details`.
 const CAN_BUILD: u32 = 0x52b2c0;
+/// `queue_end(ship)` of a town: when is this ship finished, or with -1, the last one in the queue?
+const QUEUE_END: u32 = 0x52afc0;
+
+const EVENT_QUEUE: *const EventQueue = 0x6dd73c as *const EventQueue;
+/// The ship event has already moved its due time by 36 days when it looks for a yard.
+const SHIP_DELAY: u32 = 0x2400;
+/// Until the next attempt if nobody can build, 3 days.
+const SHIP_RETRY: u32 = 0x300;
 
 /// `get_office(merchant, town, create)`: returns the existing office or creates one.
 const GET_OFFICE: u32 = 0x5308a0;
@@ -73,6 +81,8 @@ const WORLD_BUSINESSES: u32 = 0x70;
 const MERCHANT_GOLD: u32 = 0x00;
 /// 0 is the player, 1 a competitor. Town traders have [`TYPE_TOWN_TRADER`] set.
 const MERCHANT_TYPE: u32 = 0x08;
+const SHIP_OWNER: u32 = 0x00;
+const SHIP_NEXT_IN_YARD: u32 = 0x06;
 const TYPE_PLAYER: u16 = 0;
 const TYPE_TOWN_TRADER: u16 = 4;
 const OFFICE_TOWN: u32 = 0x2c6;
@@ -209,19 +219,37 @@ unsafe extern "thiscall" fn office_event(queue: *const EventQueue) {
     *due_time(queue) += delay;
 }
 
+/// Is a competitor's ship being built or waiting in the yard?
+unsafe fn competitor_in_yard(ships: &ShipsPtr, first: u16) -> bool {
+    let merchants: u16 = GAME_WORLD_PTR.get(WORLD_MERCHANT_COUNT);
+    iter::successors(ships.get_ship(first), |ship| ships.get_ship(ship.get(SHIP_NEXT_IN_YARD)))
+        .take(ships.get_ships_size().into())
+        .map(|ship| ship.get::<u8>(SHIP_OWNER).into())
+        .any(|owner| owner < merchants && is_competitor(merchant_type(owner)))
+}
+
 /// Replaces the search for a shipyard in the ship event. Returns false if nobody can build now.
 unsafe extern "stdcall" fn find_yard(order: *mut ShipOrder) -> bool {
     let order = &mut *order;
     let can_build: unsafe extern "thiscall" fn(u32, *mut [u32; 24], u32, u32) -> bool = mem::transmute(CAN_BUILD);
+    let queue_end: unsafe extern "thiscall" fn(u32, u32) -> u32 = mem::transmute(QUEUE_END);
     let ships = ShipsPtr::new();
 
     let yard = next_yard(order.town, GAME_WORLD_PTR.get_towns_count().into(), order.ship_type, |town, ship_type| {
         let town = GAME_WORLD_PTR.get_town(town as u8);
-        let occupied = ships.get_ship(town.get(TOWN_FIRST_SHIP_IN_YARD)).is_some();
-        !occupied && can_build(town.address, &mut [0; 24], ship_type, order.merchant)
+        if !can_build(town.address, &mut [0; 24], ship_type, order.merchant) {
+            return None;
+        }
+        let first = town.get(TOWN_FIRST_SHIP_IN_YARD);
+        if ships.get_ship(first).is_none() {
+            return Some(0);
+        }
+        // One competitor per yard, or the queue grows faster than the yard can build.
+        (!competitor_in_yard(&ships, first)).then(|| queue_end(town.address, u32::MAX).max(1))
     });
     let Some((town, ship_type)) = yard else {
-        debug!("No free yard for merchant {}", order.merchant);
+        debug!("No yard for merchant {}", order.merchant);
+        *due_time(EVENT_QUEUE) -= SHIP_DELAY - SHIP_RETRY;
         return false;
     };
     debug!("Merchant {} orders a ship of type {ship_type} in town {town}", order.merchant);
