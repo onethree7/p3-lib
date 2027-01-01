@@ -10,9 +10,8 @@ On top of that, no competitor may own more than six trading offices. With this m
 |---|---|---|
 | Offices per competitor | 6 at most | no limit, one in every town is possible |
 | Choice of the town | may pick a town where he already has an office, then nothing happens | only towns where he has no office yet |
-| Pace of new offices | one every 40 to 52 days for **all** competitors together | one every 40 to 52 days for **each** competitor |
 | Ships allowed in the whole Hanse | population / 400, **including the player's ships** | population / 400, without the player's ships |
-| Pace of ship orders | one every 36 days for **all** competitors together | one every 36 days for **each** competitor |
+| Ship orders of a competitor | any number at the same time | one at a time |
 
 The mod changes memory only. It does not touch the executable or the format of the savegames.
 
@@ -109,14 +108,13 @@ The sum in step 1 includes the fleet of the player. 450 ships of his own alone u
 | Address | Original | Patch |
 |---|---|---|
 | `0x4d8913` | `call 0x4de4f0` | calls the mod's office event, which replaces the original |
-| `0x4d8926` | `call 0x4de790` | calls the mod's wrapper around the original ship event |
+| `0x4de841` | 18 bytes, choice of the buyer | skips competitors who still wait for a ship |
 | `0x4de7ff` | 14 bytes, see below | same length, the player's ships count as 0 |
 
 **Office event.** The rules for merchant, town and rating are the original ones with these differences:
 
 - There is no limit for the number of offices.
 - Towns where the merchant already has an office are left out. If no town remains for him, it is the turn of the next competitor.
-- The waiting time is divided by the number of competitors.
 - Gold is compared as a signed number. The original takes a competitor in debt for the richest of all.
 
 **Ship event.** The original function runs unchanged except for the sum of the ships. Three instructions are arranged differently to make room for one more jump target:
@@ -131,7 +129,7 @@ original                                patched
 4de80b  33 d2     xor  edx, edx         4de80b  33 c9     xor  ecx, ecx
 ```
 
-`4de853` loads the merchant's ship count into EDX, `4de85c` adds EDX to the sum. After an order, the wrapper divides the 36 days by the number of competitors.
+`4de853` loads the merchant's ship count into EDX, `4de85c` adds EDX to the sum.
 
 The mod compares the original bytes at all patch sites first. With another version, or if something else has already changed them, it does nothing.
 
@@ -148,7 +146,7 @@ These are rules that react to the state of the world, not fixed ceilings:
 
 ## What to expect in the game
 
-- With twelve competitors, a new office appears every four days or so. In the test savegame it took about three years until there was one in nearly every town.
+- The pace is that of the original: an office every 40 to 52 days and a ship every 36 days, for all competitors together.
 - Competitors compete with the player for workers, building ground, goods and customers in many more towns, including those he has founded.
 - They buy timber, cloth, iron goods, hemp and pitch for their ships from the markets of the yard towns and occupy the yards there.
 - Offices are still free of charge for the competitors.
@@ -165,7 +163,7 @@ The release DLL was also run in an x86 emulator together with the code and the c
 - Ship orders were carried out by the game's own yard code, up to the point where the markets, which stand still in the emulator, had run out of materials.
 - The population limit still applies to the ships of the others, exact to one inhabitant.
 
-In the running game, all twelve competitors stood at six offices each. After the first 16 days with the mod, two of them had eight, and six ships had been ordered by six different competitors. It has not been played for years yet.
+It has not been played for years yet.
 
 ## Eight or more founded towns
 

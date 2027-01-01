@@ -3,10 +3,11 @@ use log::{debug, error};
 use p3_api::{
     data::p3_ptr::P3Pointer,
     game_world::{GAME_WORLD_ADDRESS, GAME_WORLD_PTR},
+    ships::ShipsPtr,
 };
-use std::{mem, slice};
+use std::{arch::naked_asm, mem, slice};
 
-use crate::rules::{next_office, per_competitor, Competitor, Town, EFFECTIVE_OUTPUT};
+use crate::rules::{next_office, Competitor, Town, EFFECTIVE_OUTPUT};
 
 /// `call 0x4de4f0` in the event loop: a competitor founds an office.
 const OFFICE_EVENT_CALL: u32 = 0x4d8913;
@@ -15,10 +16,6 @@ const OFFICE_EVENT: u32 = 0x4de4f0;
 /// replaced. The bytes are only checked to be sure that this is the known executable.
 const OFFICE_LIMIT: u32 = 0x4de56d;
 const OFFICE_LIMIT_ORIGINAL: &[u8] = b"\x83\xfe\x06\x73\x18";
-
-/// `call 0x4de790` in the event loop: a competitor orders a ship.
-const SHIP_EVENT_CALL: u32 = 0x4d8926;
-const SHIP_EVENT: u32 = 0x4de790;
 
 /// Part of the loop in the ship event that adds up the ships of all merchants.
 ///
@@ -42,13 +39,27 @@ const SHIP_COUNT: u32 = 0x4de7ff;
 const SHIP_COUNT_ORIGINAL: &[u8; 14] = b"\x66\x85\xc9\x74\x4f\xf6\xc1\x04\x75\x4a\x33\xc9\x33\xd2";
 const SHIP_COUNT_PATCHED: &[u8; 14] = b"\x33\xd2\x66\x85\xc9\x74\x56\xf6\xc1\x04\x75\x48\x33\xc9";
 
+/// End of the same loop: the competitor in ESI with EDX ships becomes the next buyer if he has the
+/// fewest so far.
+///
+/// ```text
+///          original                        patched
+/// 4de841   cmp edx, [esp+0x2c]             call choose_buyer
+/// 4de845   jae 4de85c
+/// 4de847   mov edi, esi                    jmp  4de85c
+/// 4de849   mov [esp+0x2c], edx             (not reached)
+/// 4de84d   mov [esp+0x14], edi
+/// 4de851   jmp 4de85c
+/// ```
+const CHOOSE_BUYER: u32 = 0x4de841;
+const CHOOSE_BUYER_ORIGINAL: &[u8; 18] = b"\x3b\x54\x24\x2c\x73\x15\x8b\xfe\x89\x54\x24\x2c\x89\x7c\x24\x14\xeb\x09";
+const CHOOSE_BUYER_END: u32 = 0x4de85c;
+
 /// `get_office(merchant, town, create)`: returns the existing office or creates one.
 const GET_OFFICE: u32 = 0x5308a0;
 
 /// Until the next attempt if nobody can found an office, 21 days.
 const OFFICE_RETRY: u32 = 0x1500;
-/// After a ship order, 36 days.
-const SHIP_INTERVAL: u32 = 0x2400;
 
 const WORLD_BUSINESS_COUNT: u32 = 0x06;
 const WORLD_MERCHANT_COUNT: u32 = 0x0a;
@@ -56,6 +67,10 @@ const WORLD_BUSINESSES: u32 = 0x70;
 const MERCHANT_GOLD: u32 = 0x00;
 /// 0 is the player, 1 a competitor. Town traders have [`TYPE_TOWN_TRADER`] set.
 const MERCHANT_TYPE: u32 = 0x08;
+const MERCHANT_FIRST_SHIP: u32 = 0x0e;
+const SHIP_NEXT_OF_MERCHANT: u32 = 0x04;
+const SHIP_STATUS: u32 = 0x134;
+const STATUS_UNDER_CONSTRUCTION: u16 = 14;
 const TYPE_PLAYER: u16 = 0;
 const TYPE_TOWN_TRADER: u16 = 4;
 const OFFICE_TOWN: u32 = 0x2c6;
@@ -94,8 +109,6 @@ struct EventQueue {
     _unknown_04: u32,
     current: u16,
 }
-
-type EventHandler = unsafe extern "thiscall" fn(*const EventQueue);
 
 /// Due time of the event that is being handled. Must be read again after calls into the game,
 /// which may move the queue.
@@ -175,23 +188,46 @@ unsafe extern "thiscall" fn office_event(queue: *const EventQueue) {
             let get_office: unsafe extern "thiscall" fn(u32, u32, u32, u32) -> u32 = mem::transmute(GET_OFFICE);
             get_office(GAME_WORLD_ADDRESS, merchant.into(), town.into(), 1);
             // The original waiting time: 40 to 52 days on a map with 24 original towns.
-            per_competitor((u32::from(merchant) + u32::from(town) + 120) * 72, competitors.len())
+            (u32::from(merchant) + u32::from(town) + 120) * 72
         }
         None => OFFICE_RETRY,
     };
     *due_time(queue) += delay;
 }
 
-/// Runs the ship event of the game and shortens the wait that follows a ship order.
-unsafe extern "thiscall" fn ship_event(queue: *const EventQueue) {
-    let due = *due_time(queue);
-    let original: EventHandler = mem::transmute(SHIP_EVENT);
-    original(queue);
-    // Too many ships for the population: 21 days, nothing to change.
-    if *due_time(queue) == due + SHIP_INTERVAL {
-        let competitors = (0..GAME_WORLD_PTR.get(WORLD_MERCHANT_COUNT)).filter(|&merchant| is_competitor(merchant_type(merchant)));
-        *due_time(queue) = due + per_competitor(SHIP_INTERVAL, competitors.count());
+/// Called in the ship event for every competitor. The stack offsets are those of the original plus
+/// the return address. Leaves EDX alone, the event adds it to the number of all ships afterwards.
+#[unsafe(naked)]
+unsafe extern "C" fn choose_buyer() {
+    naked_asm!(
+        "push edx",
+        "push esi",
+        "call {waits_for_ship}",
+        "pop edx",
+        "test eax, eax",
+        "jne 2f",
+        "cmp edx, [esp + 0x30]",
+        "jae 2f",
+        "mov edi, esi",
+        "mov [esp + 0x30], edx",
+        "mov [esp + 0x18], edi",
+        "2:",
+        "ret",
+        waits_for_ship = sym waits_for_ship,
+    )
+}
+
+/// Does the merchant still have a ship on order? Then he does not order another one.
+unsafe extern "stdcall" fn waits_for_ship(merchant: u32) -> u32 {
+    let ships = ShipsPtr::new();
+    let mut index: u16 = GAME_WORLD_PTR.get_merchant(merchant as u16).get(MERCHANT_FIRST_SHIP);
+    while let Some(ship) = ships.get_ship(index) {
+        if ship.get::<u16>(SHIP_STATUS) == STATUS_UNDER_CONSTRUCTION {
+            return 1;
+        }
+        index = ship.get(SHIP_NEXT_OF_MERCHANT);
     }
+    0
 }
 
 unsafe fn matches(address: u32, expected: &[u8]) -> bool {
@@ -203,9 +239,14 @@ fn call(address: u32, target: u32) -> [u8; 5] {
     [0xe8, a, b, c, d]
 }
 
+fn choose_buyer_patch(target: u32) -> [u8; 7] {
+    let [a, b, c, d, e] = call(CHOOSE_BUYER, target);
+    [a, b, c, d, e, 0xeb, (CHOOSE_BUYER_END - CHOOSE_BUYER - 7) as u8]
+}
+
 unsafe fn install() -> Result<(), HookError> {
     replace_slice_rwx(SHIP_COUNT, SHIP_COUNT_PATCHED)?;
-    replace_slice_rwx(SHIP_EVENT_CALL, &call(SHIP_EVENT_CALL, ship_event as *const () as u32))?;
+    replace_slice_rwx(CHOOSE_BUYER, &choose_buyer_patch(choose_buyer as *const () as u32))?;
     replace_slice_rwx(OFFICE_EVENT_CALL, &call(OFFICE_EVENT_CALL, office_event as *const () as u32))?;
     Ok(())
 }
@@ -216,7 +257,7 @@ pub unsafe extern "C" fn start() -> u32 {
 
     if !matches(OFFICE_EVENT_CALL, &call(OFFICE_EVENT_CALL, OFFICE_EVENT))
         || !matches(OFFICE_LIMIT, OFFICE_LIMIT_ORIGINAL)
-        || !matches(SHIP_EVENT_CALL, &call(SHIP_EVENT_CALL, SHIP_EVENT))
+        || !matches(CHOOSE_BUYER, CHOOSE_BUYER_ORIGINAL)
         || !matches(SHIP_COUNT, SHIP_COUNT_ORIGINAL)
     {
         error!("Unsupported executable");
@@ -253,5 +294,8 @@ mod tests {
         let target = |offset: usize| SHIP_COUNT + offset as u32 + 2 + u32::from(SHIP_COUNT_PATCHED[offset + 1]);
         assert_eq!((SHIP_COUNT_PATCHED[5], target(5)), (0x74, 0x4de85c));
         assert_eq!((SHIP_COUNT_PATCHED[10], target(10)), (0x75, 0x4de853));
+
+        let patch = choose_buyer_patch(0x1000_0000);
+        assert_eq!((patch[5], CHOOSE_BUYER + 7 + u32::from(patch[6])), (0xeb, CHOOSE_BUYER_END));
     }
 }

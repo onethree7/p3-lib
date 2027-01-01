@@ -1,4 +1,4 @@
-//! Who founds the next trading office, where, and how long the game waits between two steps.
+//! Who founds the next trading office, and where.
 //!
 //! The values and the rating are those of the office event at `0x4de4f0`. What differs from it is
 //! noted at the item in question.
@@ -71,12 +71,6 @@ pub fn next_office(competitors: &[Competitor], towns: &[Town]) -> Option<(u16, u
             .max_by_key(|(index, town)| (town.rating(), std::cmp::Reverse(*index)))
             .map(|(index, _)| (competitor.merchant, index))
     })
-}
-
-/// The game handles one competitor per event, so its waiting time is shared by all of them.
-/// Dividing it by their number gives every single competitor the pace the game has for all.
-pub fn per_competitor(ticks: u32, competitors: usize) -> u32 {
-    ticks / competitors.max(1) as u32
 }
 
 #[cfg(test)]
@@ -174,11 +168,5 @@ mod tests {
             .rating()
         };
         assert_eq!((staffed(69), staffed(70)), (0, 3500));
-    }
-
-    #[test]
-    fn waiting_time_is_shared() {
-        assert_eq!(per_competitor(0x2400, 12), 768);
-        assert_eq!(per_competitor(0x2400, 0), 0x2400);
     }
 }
