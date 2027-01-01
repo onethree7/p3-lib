@@ -11,7 +11,7 @@ On top of that, no competitor may own more than six trading offices. With this m
 | Offices per competitor | 6 at most | no limit, one in every town is possible |
 | Choice of the town | may pick a town where he already has an office, then nothing happens | only towns where he has no office yet |
 | Ships allowed in the whole Hanse | population / 400, **including the player's ships** | population / 400, without the player's ships |
-| Ship orders of a competitor | any number at the same time | one at a time |
+| Shipyard for a new ship | the first with the materials, **no matter how many ships are waiting there** | the first free one with the materials |
 
 The mod changes memory only. It does not touch the executable or the format of the savegames.
 
@@ -101,6 +101,18 @@ With six offices as the limit this rarely shows. Without it, it happens almost a
 4de877  jae  4de99d                     ; no order
 ```
 
+Step 4 never looks at the queue of the yard. A yard builds one ship after the other, so if only one town has all the materials, everybody lines up there. That is often the town the player supplies best. In a savegame of 1414, 15 ships were waiting in Lübeck, seven of them the player's. The last one had to wait three years, while twelve other yards had nothing to do.
+
+```text
+4de94d  call 52b2c0                     ; yard and materials? The queue is not checked
+4de952  test al, al
+4de954  jne  4de983                     ; yes: place the order
+4de960  inc  eax                        ; no: next town
+        ...
+4de974  cmp  eax, ecx                   ; back at the home town?
+4de976  jne  4de931
+```
+
 The sum in step 1 includes the fleet of the player. 450 ships of his own alone use up the share of 180,000 inhabitants. The larger his fleet grows, the longer the competitors stand still.
 
 ## What the mod changes
@@ -108,7 +120,7 @@ The sum in step 1 includes the fleet of the player. 450 ships of his own alone u
 | Address | Original | Patch |
 |---|---|---|
 | `0x4d8913` | `call 0x4de4f0` | calls the mod's office event, which replaces the original |
-| `0x4de841` | 18 bytes, choice of the buyer | skips competitors who still wait for a ship |
+| `0x4de92d` | loop that looks for a yard | calls the mod's search, which skips occupied yards |
 | `0x4de7ff` | 14 bytes, see below | same length, the player's ships count as 0 |
 
 **Office event.** The rules for merchant, town and rating are the original ones with these differences:
@@ -117,7 +129,9 @@ The sum in step 1 includes the fleet of the player. 450 ships of his own alone u
 - Towns where the merchant already has an office are left out. If no town remains for him, it is the turn of the next competitor.
 - Gold is compared as a signed number. The original takes a competitor in debt for the richest of all.
 
-**Ship event.** The original function runs unchanged except for the sum of the ships. Three instructions are arranged differently to make room for one more jump target:
+**Shipyard.** The search still starts in the home town and goes through the towns once. A yard that is already building is skipped, no matter for whom. If no free yard can build the planned ship, the next smaller type is tried, down to a Kraier. If that fails as well, nothing is ordered until the next event.
+
+**Ship event.** The rest of the original function runs unchanged except for the sum of the ships. Three instructions are arranged differently to make room for one more jump target:
 
 ```text
 original                                patched
@@ -140,7 +154,7 @@ These are rules that react to the state of the world, not fixed ceilings:
 - 40,000 gold per office as the minimum for another office.
 - Towns with too few workers get no new offices until the jobs are filled.
 - One ship per 400 inhabitants, for competitors and town traders.
-- Ships need materials, and all five of them have to be available in the same town. In the test savegame, three orders in a row were possible before the markets had to be restocked.
+- Ships need materials, and all five of them have to be available in the same town.
 - Bids at ship auctions still depend on a "desired capacity" of 240 loads per competitor.
 - New businesses. The event for them (`0x4deba0`) has no limit per competitor, but only builds in towns where he has an office. More offices therefore mean more businesses.
 
@@ -161,6 +175,7 @@ The release DLL was also run in an x86 emulator together with the code and the c
 - With the mod, the first two offices are those the original would choose without its limit.
 - 280 offices were founded one after the other. None is a duplicate, and all lists in the game's memory were intact.
 - Ship orders were carried out by the game's own yard code, up to the point where the markets, which stand still in the emulator, had run out of materials.
+- With full markets, every free yard got exactly one ship and the occupied ones none. 400 random situations of yards, markets and merchants matched the rules above.
 - The population limit still applies to the ships of the others, exact to one inhabitant.
 
 It has not been played for years yet.

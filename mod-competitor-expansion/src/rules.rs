@@ -1,7 +1,7 @@
-//! Who founds the next trading office, and where.
+//! Who founds the next trading office, and where, and which shipyard gets an order.
 //!
-//! The values and the rating are those of the office event at `0x4de4f0`. What differs from it is
-//! noted at the item in question.
+//! The values and the rating of the offices are those of the office event at `0x4de4f0`. What differs
+//! from it is noted at the item in question.
 
 /// A competitor needs more than this much gold per office he already owns (`0x4de515`).
 pub const MIN_GOLD_PER_OFFICE: i32 = 40_000;
@@ -73,9 +73,60 @@ pub fn next_office(competitors: &[Competitor], towns: &[Town]) -> Option<(u16, u
     })
 }
 
+/// Ship types as the game numbers them: 0 Schnigge, 1 Kraier, 2 Kogge, 3 Holk.
+const KRAIER: u32 = 1;
+
+/// Picks the town and the ship type for an order.
+///
+/// Goes through the towns as the original does, from the home town on and once around. If no yard
+/// takes the planned type, the next smaller one is tried, but nothing below a Kraier.
+///
+/// The original takes the first yard with the materials, no matter how many ships are waiting there.
+pub fn next_yard(home: u32, towns: u32, planned: u32, mut takes_order: impl FnMut(u32, u32) -> bool) -> Option<(u32, u32)> {
+    (planned.min(KRAIER)..=planned).rev().find_map(|ship_type| {
+        (0..towns)
+            .map(|step| (home + step) % towns)
+            .find(|&town| takes_order(town, ship_type))
+            .map(|town| (town, ship_type))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn next_free_yard_gets_the_order() {
+        assert_eq!(next_yard(9, 33, 3, |town, _| town != 9), Some((10, 3)));
+        assert_eq!(next_yard(9, 33, 3, |_, _| true), Some((9, 3)));
+        // Around the end of the list.
+        assert_eq!(next_yard(31, 33, 3, |town, _| town == 2), Some((2, 3)));
+    }
+
+    #[test]
+    fn a_smaller_ship_is_better_than_none() {
+        assert_eq!(next_yard(9, 33, 3, |town, ship_type| town == 20 && ship_type < 3), Some((20, 2)));
+        assert_eq!(next_yard(9, 33, 3, |_, ship_type| ship_type == 0), None);
+        assert_eq!(next_yard(9, 33, 0, |_, ship_type| ship_type == 0), Some((9, 0)));
+    }
+
+    #[test]
+    fn every_town_is_asked_once_and_none_outside_the_list() {
+        for towns in [0, 1, 24, 33, 40] {
+            for home in [0, 9, 39, 255] {
+                let mut asked = Vec::new();
+                assert_eq!(
+                    next_yard(home, towns, 1, |town, _| {
+                        asked.push(town);
+                        false
+                    }),
+                    None
+                );
+                asked.sort();
+                assert_eq!(asked, (0..towns).collect::<Vec<_>>());
+            }
+        }
+    }
 
     fn competitor(merchant: u16, gold: i32, offices: &[u8]) -> Competitor {
         Competitor {

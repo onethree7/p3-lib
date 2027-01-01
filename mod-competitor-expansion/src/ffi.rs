@@ -5,9 +5,9 @@ use p3_api::{
     game_world::{GAME_WORLD_ADDRESS, GAME_WORLD_PTR},
     ships::ShipsPtr,
 };
-use std::{arch::naked_asm, mem, slice};
+use std::{mem, slice};
 
-use crate::rules::{next_office, Competitor, Town, EFFECTIVE_OUTPUT};
+use crate::rules::{next_office, next_yard, Competitor, Town, EFFECTIVE_OUTPUT};
 
 /// `call 0x4de4f0` in the event loop: a competitor founds an office.
 const OFFICE_EVENT_CALL: u32 = 0x4d8913;
@@ -39,21 +39,27 @@ const SHIP_COUNT: u32 = 0x4de7ff;
 const SHIP_COUNT_ORIGINAL: &[u8; 14] = b"\x66\x85\xc9\x74\x4f\xf6\xc1\x04\x75\x4a\x33\xc9\x33\xd2";
 const SHIP_COUNT_PATCHED: &[u8; 14] = b"\x33\xd2\x66\x85\xc9\x74\x56\xf6\xc1\x04\x75\x48\x33\xc9";
 
-/// End of the same loop: the competitor in ESI with EDX ships becomes the next buyer if he has the
-/// fewest so far.
+/// Start of the loop in the ship event that looks for a shipyard. The order lies at `[esp+0x18]` and
+/// contains the home town of the merchant at this point.
 ///
 /// ```text
 ///          original                        patched
-/// 4de841   cmp edx, [esp+0x2c]             call choose_buyer
-/// 4de845   jae 4de85c
-/// 4de847   mov edi, esi                    jmp  4de85c
-/// 4de849   mov [esp+0x2c], edx             (not reached)
-/// 4de84d   mov [esp+0x14], edi
-/// 4de851   jmp 4de85c
+/// 4de92d   mov eax, [esp+0x24]             lea  eax, [esp+0x18]
+/// 4de931   mov ecx, [esp+0x1c]             push eax
+/// 4de935   push edi                        call find_yard
+/// 4de936   push ecx                        test al, al
+/// 4de937   lea ecx, [eax+eax*4]            jne  4de983  (place the order)
+/// 4de93a   lea edx, [esp+0x3c]             jmp  4de978  (return)
+/// ...      next town until one can build   (not reached)
 /// ```
-const CHOOSE_BUYER: u32 = 0x4de841;
-const CHOOSE_BUYER_ORIGINAL: &[u8; 18] = b"\x3b\x54\x24\x2c\x73\x15\x8b\xfe\x89\x54\x24\x2c\x89\x7c\x24\x14\xeb\x09";
-const CHOOSE_BUYER_END: u32 = 0x4de85c;
+const YARD_LOOP: u32 = 0x4de92d;
+const YARD_LOOP_ORIGINAL: &[u8; 17] = b"\x8b\x44\x24\x24\x8b\x4c\x24\x1c\x57\x51\x8d\x0c\x80\x8d\x54\x24\x3c";
+const PLACE_ORDER: u32 = 0x4de983;
+const NO_ORDER: u32 = 0x4de978;
+
+/// `can_build(details, ship_type, merchant)` of a town: is there a yard for this type, and are all
+/// materials available? Writes materials, price and building time to `details`.
+const CAN_BUILD: u32 = 0x52b2c0;
 
 /// `get_office(merchant, town, create)`: returns the existing office or creates one.
 const GET_OFFICE: u32 = 0x5308a0;
@@ -67,16 +73,14 @@ const WORLD_BUSINESSES: u32 = 0x70;
 const MERCHANT_GOLD: u32 = 0x00;
 /// 0 is the player, 1 a competitor. Town traders have [`TYPE_TOWN_TRADER`] set.
 const MERCHANT_TYPE: u32 = 0x08;
-const MERCHANT_FIRST_SHIP: u32 = 0x0e;
-const SHIP_NEXT_OF_MERCHANT: u32 = 0x04;
-const SHIP_STATUS: u32 = 0x134;
-const STATUS_UNDER_CONSTRUCTION: u16 = 14;
 const TYPE_PLAYER: u16 = 0;
 const TYPE_TOWN_TRADER: u16 = 4;
 const OFFICE_TOWN: u32 = 0x2c6;
 const OFFICE_FIRST_BUSINESS: u32 = 0x2cc;
 const TOWN_FLAGS: u32 = 0x76c;
 const TOWN_MARKET_OPEN: u32 = 0x100;
+/// First ship of the building queue. Repairs have a list of their own at `+0x81e`.
+const TOWN_FIRST_SHIP_IN_YARD: u32 = 0x81c;
 /// Output of the 18 facilities the event looks at, starting with slot 3.
 const TOWN_OUTPUTS: u32 = 0x878;
 const TOWN_OUTPUT_COUNT: u32 = 18;
@@ -94,6 +98,16 @@ struct Business {
     jobs: u16,
     _unknown_0e: u16,
     _production: f32,
+}
+
+/// Command `0x2c`, as the ship event prepares it on its stack.
+#[repr(C)]
+struct ShipOrder {
+    _command: u32,
+    ship_type: u32,
+    merchant: u32,
+    town: u32,
+    _unknown_10: u32,
 }
 
 #[repr(C)]
@@ -195,39 +209,24 @@ unsafe extern "thiscall" fn office_event(queue: *const EventQueue) {
     *due_time(queue) += delay;
 }
 
-/// Called in the ship event for every competitor. The stack offsets are those of the original plus
-/// the return address. Leaves EDX alone, the event adds it to the number of all ships afterwards.
-#[unsafe(naked)]
-unsafe extern "C" fn choose_buyer() {
-    naked_asm!(
-        "push edx",
-        "push esi",
-        "call {waits_for_ship}",
-        "pop edx",
-        "test eax, eax",
-        "jne 2f",
-        "cmp edx, [esp + 0x30]",
-        "jae 2f",
-        "mov edi, esi",
-        "mov [esp + 0x30], edx",
-        "mov [esp + 0x18], edi",
-        "2:",
-        "ret",
-        waits_for_ship = sym waits_for_ship,
-    )
-}
-
-/// Does the merchant still have a ship on order? Then he does not order another one.
-unsafe extern "stdcall" fn waits_for_ship(merchant: u32) -> u32 {
+/// Replaces the search for a shipyard in the ship event. Returns false if nobody can build now.
+unsafe extern "stdcall" fn find_yard(order: *mut ShipOrder) -> bool {
+    let order = &mut *order;
+    let can_build: unsafe extern "thiscall" fn(u32, *mut [u32; 24], u32, u32) -> bool = mem::transmute(CAN_BUILD);
     let ships = ShipsPtr::new();
-    let mut index: u16 = GAME_WORLD_PTR.get_merchant(merchant as u16).get(MERCHANT_FIRST_SHIP);
-    while let Some(ship) = ships.get_ship(index) {
-        if ship.get::<u16>(SHIP_STATUS) == STATUS_UNDER_CONSTRUCTION {
-            return 1;
-        }
-        index = ship.get(SHIP_NEXT_OF_MERCHANT);
-    }
-    0
+
+    let yard = next_yard(order.town, GAME_WORLD_PTR.get_towns_count().into(), order.ship_type, |town, ship_type| {
+        let town = GAME_WORLD_PTR.get_town(town as u8);
+        let occupied = ships.get_ship(town.get(TOWN_FIRST_SHIP_IN_YARD)).is_some();
+        !occupied && can_build(town.address, &mut [0; 24], ship_type, order.merchant)
+    });
+    let Some((town, ship_type)) = yard else {
+        debug!("No free yard for merchant {}", order.merchant);
+        return false;
+    };
+    debug!("Merchant {} orders a ship of type {ship_type} in town {town}", order.merchant);
+    (order.town, order.ship_type) = (town, ship_type);
+    true
 }
 
 unsafe fn matches(address: u32, expected: &[u8]) -> bool {
@@ -239,14 +238,18 @@ fn call(address: u32, target: u32) -> [u8; 5] {
     [0xe8, a, b, c, d]
 }
 
-fn choose_buyer_patch(target: u32) -> [u8; 7] {
-    let [a, b, c, d, e] = call(CHOOSE_BUYER, target);
-    [a, b, c, d, e, 0xeb, (CHOOSE_BUYER_END - CHOOSE_BUYER - 7) as u8]
+fn yard_loop_patch(target: u32) -> [u8; 16] {
+    let jump = |from: u32, to: u32| (to - from) as u8;
+    let mut patch = *b"\x8d\x44\x24\x18\x50\xe8\0\0\0\0\x84\xc0\x75\0\xeb\0";
+    patch[5..10].copy_from_slice(&call(YARD_LOOP + 5, target));
+    patch[13] = jump(YARD_LOOP + 14, PLACE_ORDER);
+    patch[15] = jump(YARD_LOOP + 16, NO_ORDER);
+    patch
 }
 
 unsafe fn install() -> Result<(), HookError> {
     replace_slice_rwx(SHIP_COUNT, SHIP_COUNT_PATCHED)?;
-    replace_slice_rwx(CHOOSE_BUYER, &choose_buyer_patch(choose_buyer as *const () as u32))?;
+    replace_slice_rwx(YARD_LOOP, &yard_loop_patch(find_yard as *const () as u32))?;
     replace_slice_rwx(OFFICE_EVENT_CALL, &call(OFFICE_EVENT_CALL, office_event as *const () as u32))?;
     Ok(())
 }
@@ -257,7 +260,7 @@ pub unsafe extern "C" fn start() -> u32 {
 
     if !matches(OFFICE_EVENT_CALL, &call(OFFICE_EVENT_CALL, OFFICE_EVENT))
         || !matches(OFFICE_LIMIT, OFFICE_LIMIT_ORIGINAL)
-        || !matches(CHOOSE_BUYER, CHOOSE_BUYER_ORIGINAL)
+        || !matches(YARD_LOOP, YARD_LOOP_ORIGINAL)
         || !matches(SHIP_COUNT, SHIP_COUNT_ORIGINAL)
     {
         error!("Unsupported executable");
@@ -287,6 +290,7 @@ mod tests {
         assert_eq!((mem::size_of::<Business>(), mem::size_of::<Event>()), (0x14, 0x18));
         assert_eq!((mem::offset_of!(Business, next), mem::offset_of!(Business, jobs)), (0x08, 0x0c));
         assert_eq!(mem::offset_of!(EventQueue, current), 0x08);
+        assert_eq!((mem::offset_of!(ShipOrder, ship_type), mem::offset_of!(ShipOrder, town)), (0x04, 0x0c));
     }
 
     #[test]
@@ -295,7 +299,10 @@ mod tests {
         assert_eq!((SHIP_COUNT_PATCHED[5], target(5)), (0x74, 0x4de85c));
         assert_eq!((SHIP_COUNT_PATCHED[10], target(10)), (0x75, 0x4de853));
 
-        let patch = choose_buyer_patch(0x1000_0000);
-        assert_eq!((patch[5], CHOOSE_BUYER + 7 + u32::from(patch[6])), (0xeb, CHOOSE_BUYER_END));
+        let patch = yard_loop_patch(0x1000_0000);
+        assert_eq!((patch[12], YARD_LOOP + 14 + u32::from(patch[13])), (0x75, PLACE_ORDER));
+        assert_eq!((patch[14], YARD_LOOP + 16 + u32::from(patch[15])), (0xeb, NO_ORDER));
+        let distance = i32::from_le_bytes(patch[6..10].try_into().unwrap());
+        assert_eq!((YARD_LOOP + 10).wrapping_add_signed(distance), 0x1000_0000);
     }
 }
